@@ -1,6 +1,7 @@
 # Changelog
 
 ## 3.9.4.dev
+* Add: [storage] new `database` backend stores calendars and address books in a SQLite database (`[storage] database_url`) with the same etags, sync tokens and concurrent-modification behavior as `multifilesystem`; `radicale --migrate-storage` imports an existing multifilesystem folder byte for byte, including the change history and sync-token states
 * Fix: [server] type = hypercorn: a response without a body (`HEAD`, `OPTIONS`, and the `201` and `204` of a create or an update) answers `500`. Hypercorn's WSGI wrapper sends the response head with the first chunk of the body, and Radicale returned no chunk at all for those responses
 * Adjust: contrib/systemd: harden default radicale.service unit
 

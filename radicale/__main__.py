@@ -36,6 +36,7 @@ from typing import List, Optional, cast
 from radicale import (VERSION, config, item, log, server, sharing, storage,
                       types)
 from radicale.log import logger
+from radicale.storage import database as database_storage
 
 
 def run() -> None:
@@ -66,6 +67,9 @@ def run() -> None:
     parser.add_argument("--version", action="version", version=VERSION)
     parser.add_argument("--verify-storage", action="store_true",
                         help="check the storage for errors and exit")
+    parser.add_argument("--migrate-storage", action="store_true",
+                        help="migrate a multifilesystem storage folder into "
+                             "the configured database storage and exit")
     parser.add_argument("--verify-item", action="store", nargs=1,
                         help="check the provided item file for errors and exit")
     parser.add_argument("--verify-sharing", action="store_true",
@@ -196,6 +200,25 @@ def run() -> None:
             logger.critical("An exception occurred during storage "
                             "verification: %s", e, exc_info=True)
             sys.exit(1)
+        return
+
+    if args_ns.migrate_storage:
+        logger.info("Migrating storage")
+        try:
+            storage_ = storage.load(configuration)
+            if not isinstance(storage_, database_storage.Storage):
+                logger.critical(
+                    "Storage migration requires [storage] type = database, "
+                    "found %r", configuration.get("storage", "type"))
+                sys.exit(1)
+            with storage_.acquire_lock("w"):
+                collections, items = storage_.migrate_from_filesystem()
+        except Exception as e:
+            logger.critical("An exception occurred during storage "
+                            "migration: %s", e, exc_info=True)
+            sys.exit(1)
+        logger.info("Storage migration imported %d collection(s) and %d "
+                    "item(s)", collections, items)
         return
 
     if args_ns.verify_item:

@@ -285,11 +285,15 @@ type = none
 [storage]
 
 # Storage backend
-# Value: multifilesystem | multifilesystem_nolock
+# Value: multifilesystem | multifilesystem_nolock | database
 #type = multifilesystem
 
 # Folder for storing local collections, created if not present
 #filesystem_folder = /var/lib/radicale/collections
+
+# SQLite database file for storing local collections, used by storage backend 'database', parent folder created if not present
+# Empty: store the database in 'collection-db/radicale.sqlite' below filesystem_folder
+#database_url =
 
 # Folder for storing cache of local collections, created if not present
 # Note: only used in case of use_cache_subfolder_* options are active

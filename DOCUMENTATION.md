@@ -240,6 +240,13 @@ be changed with the following configuration:
 filesystem_folder = /path/to/storage
 ```
 
+Calendars and address books can alternatively be stored in a single SQLite
+database by setting `[storage] type = database`. The database location is
+configured with `[storage] database_url` and defaults to
+`filesystem_folder/collection-db/radicale.sqlite`. An existing file-based
+storage can be imported with `radicale --migrate-storage`; the storage
+options reference below describes the migration.
+
 > **Security:** The storage folder shall not be readable by unauthorized users.
 > Otherwise, they can read the calendar data and lock the storage.
 > You can find OS dependent instructions in the
@@ -1869,6 +1876,10 @@ Available backends are:
   The `multifilesystem` backend without file-based locking.
   Must only be used with a single process.
 
+* `database`  
+  Stores the data in a SQLite database. The etags, sync tokens and
+  concurrent-modification behavior are identical to `multifilesystem`.
+
 Default: `multifilesystem`
 
 ##### filesystem_folder
@@ -1876,6 +1887,25 @@ Default: `multifilesystem`
 Folder for storing local collections; will be auto-created if not present.
 
 Default: `/var/lib/radicale/collections`
+
+##### database_url
+
+SQLite database file used by the `database` backend; the parent folder is
+created if it does not exist. The change history and the sync-token states
+are stored in the same database.
+
+Default: (`filesystem_folder`/`collection-db`/`radicale.sqlite`)
+
+An existing `multifilesystem` storage folder is imported with:
+
+```
+radicale --config /etc/radicale/config --migrate-storage
+```
+
+The configuration must select `[storage] type = database`. Items are copied
+byte for byte and the change history together with the sync-token states is
+imported, so clients keep their existing sync tokens. The migration refuses
+to run when the target database already contains collections.
 
 ##### filesystem_cache_folder
 

@@ -613,6 +613,10 @@ DEFAULT_CONFIG_SCHEMA: types.CONFIG_SCHEMA = OrderedDict([
             "value": "",
             "help": "path where cache of collections is stored in case of use_cache_subfolder_* options are active",
             "type": filepath}),
+        ("database_url", {
+            "value": "",
+            "help": "SQLite database file where collections are stored (database backend; empty: filesystem_folder/collection-db/radicale.sqlite)",
+            "type": filepath}),
         ("use_cache_subfolder_for_item", {
             "value": "False",
             "help": "use subfolder 'collection-cache' for 'item' cache file structure instead of inside collection folder",

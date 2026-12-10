@@ -1,6 +1,6 @@
 # Data model
 
-Radicale stores calendars and address books as files. The default storage type is `multifilesystem`. `multifilesystem_nolock` uses the same files and an in-process read/write lock. It does not take the `.Radicale.lock` file. Both implement `storage.BaseStorage` and `storage.BaseCollection`.
+Radicale stores calendars and address books as files. The default storage type is `multifilesystem`. `multifilesystem_nolock` uses the same files and an in-process read/write lock. It does not take the `.Radicale.lock` file. The `database` type stores the same data model in a SQLite database (see [Database backend](#database-backend) below). All three implement `storage.BaseStorage` and `storage.BaseCollection`.
 
 Operator details that duplicate this page belong in [DOCUMENTATION.md](../DOCUMENTATION.md) and [SHARING.md](../SHARING.md). This page is the on-disk shape the code reads and writes.
 
@@ -86,3 +86,20 @@ The database backend is `[sharing] type` (`none`, `csv`, or `files`). The log li
 ## Group collections
 
 `[group] group_collections_folder` (default `GROUPS`) is a directory name under `collection-root`. When `discover` depth is not `"0"` and the user has groups, discovery looks in that directory for a child whose name is `base64.b64encode(group.encode("utf-8")).decode("ascii")`. The search is skipped when the directory is missing. On a filesystem that is not case-sensitive, storage sets its `_group_collections_folder` attribute to `""` and skips that search. The config value is unchanged. `from_file` rejects `u` and `U` in a rights file. Sharing puts `u` on a group's `Permissions`, and group resolution rewrites that `u` to `U`. They are not directory names.
+
+## Database backend
+
+The `database` storage type keeps the data model described above in one SQLite database. The default location is `[storage] filesystem_folder`/`collection-db/radicale.sqlite`; `[storage] database_url` overrides it. The backend uses one connection per thread, `journal_mode=WAL`, and a process-local readers-writer lock. SQLite locking serializes access between processes, so the observed read/write concurrency matches the file-based backends.
+
+The tables mirror the files and caches:
+
+| Table | File-backend equivalent | Content |
+| --- | --- | --- |
+| `collections` | one collection directory and its `.Radicale.props` | one row per collection; `path` is the sanitized path without leading or trailing slash, `props` is the exact JSON text |
+| `items` | one member file per row | `(collection_path, href)`, the raw member bytes in a `BLOB` column, and `updated_ns` used for `last_modified` |
+| `history` | `.Radicale.cache/history/` | one row per current or deleted href with the item etag, history etag, and cleanup timestamp |
+| `sync_tokens` | `.Radicale.cache/sync-token/` | one row per token with the pickled state `BLOB` and a cleanup timestamp |
+
+Item text and sync-token states are `BLOB` values, so SQLite performs no newline normalization and the stored bytes are identical to the files. Item rows keep an implicit insertion order (`rowid`); `get_all` and the deleted-history scan order by it, which reproduces the directory-entry order the sync-token hash depends on. The collection etag, item etag, history etag, and `http://radicale.org/ns/sync/` token are computed with the same inputs and hash chains as the multifilesystem backend, so a given state produces the same etags and tokens in both backends. The root collection always exists and has no row, like the always-present root directory. Deleting the root collection removes every row but keeps the root discoverable.
+
+`radicale --migrate-storage` (or `Storage.migrate_from_filesystem`) imports a multifilesystem folder in one transaction. Member files are copied as raw bytes without re-parsing, `.Radicale.props` is copied as the original JSON text, and the history and sync-token cache files are imported together with their pickle payloads. A damaged history or sync-token cache file is logged and skipped. The migration refuses to run when the target database already contains collections.
