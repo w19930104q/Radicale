@@ -65,6 +65,10 @@ class Collection(
         self._etag_cache = None
 
     def has_uid(self, uid: str) -> bool:
+        if not uid:
+            # An absent UID is not an identity; the deterministic empty-UID
+            # hash filename must not create a false collision.
+            return False
         # Fast path: hrefs derived from the uid are deterministic (Radicale
         # stores items as uid + suffix or etag of uid + suffix). Only scan
         # all items if none of these candidates exists, e.g. when an item

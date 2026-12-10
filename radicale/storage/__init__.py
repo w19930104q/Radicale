@@ -42,8 +42,9 @@ from radicale.utils import format_ut
 
 INTERNAL_TYPES: Sequence[str] = ("multifilesystem", "multifilesystem_nolock",)
 
-# NOTE: change only if cache structure is modified to avoid cache invalidation on update
-CACHE_VERSION_RADICALE = "3.3.1"
+# Bump when cached item metadata semantics change so existing item caches are
+# rebuilt (for example, VLIST UID derivation started using the top-level UID).
+CACHE_VERSION_RADICALE = "3.3.2"
 
 CACHE_VERSION: bytes = (
             "%s=%s;%s=%s;" % ("radicale", CACHE_VERSION_RADICALE, "vobject", utils.package_version("vobject"))).encode()
@@ -184,6 +185,10 @@ class BaseCollection:
         """Check if a UID exists in the collection."""
         if logger.isEnabledFor(logging.DEBUG):
             logger.trace("storage/has_uid")
+        if not uid:
+            # An absent UID is not an identity and must not collide with other
+            # items that were accepted without one (for example custom VLIST).
+            return False
         for item in self.get_all():
             if item.uid == uid:
                 return True

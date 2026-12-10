@@ -438,6 +438,10 @@ def get_uid_from_object(vobject_item: vobject.base.Component) -> str:
             return get_uid(vobject_item.vtodo)
     elif vobject_item.name == "VCARD":
         return get_uid(vobject_item)
+    elif vobject_item.name == "VLIST":
+        # Custom SOGo Connector contact-list format; its top-level UID is the
+        # identity used by UID conflict checks and synchronization caches.
+        return get_uid(vobject_item)
     return ""
 
 

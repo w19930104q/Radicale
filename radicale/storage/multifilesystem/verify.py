@@ -79,12 +79,13 @@ class StoragePartVerify(StoragePartDiscover, StorageBase):
                     if isinstance(item, storage.BaseCollection):
                         has_child_collections = True
                         remaining_sane_paths.append(item.path)
-                    elif item.uid in uids:
+                    elif item.uid and item.uid in uids:
                         item_errors += 1
                         logger.error("Invalid item %r in %r: UID conflict %r",
                                      item.href, sane_path, item.uid)
                     else:
-                        uids.add(item.uid)
+                        if item.uid:
+                            uids.add(item.uid)
                         count += 1
                         logger.debug("Verified in %r item %r",
                                      sane_path, item.href)

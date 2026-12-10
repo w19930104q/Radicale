@@ -23,8 +23,10 @@ Radicale tests with simple requests.
 
 import datetime
 import gzip
+import hashlib
 import logging
 import os
+import pickle
 import plistlib
 import posixpath
 import sys
@@ -1923,6 +1925,323 @@ permissions: RrWw""")
 <C:prop-filter name="N">
     <C:text-match collation="i;unicode-casemap">nonexistent</C:text-match>
 </C:prop-filter>"""], "contact")
+
+    def test_contact_group_sync_search_and_delete(self) -> None:
+        """Group membership survives import, REPORT search and deleting one
+        member without changing the other contacts or group cards."""
+        self.create_addressbook("/contacts.vcf/")
+
+        alice = (
+            "BEGIN:VCARD\r\n"
+            "VERSION:3.0\r\n"
+            "UID:group-alice\r\n"
+            "FN:Alice Group Member\r\n"
+            "N:Member;Alice;;;\r\n"
+            "EMAIL;TYPE=work:alice@example.test\r\n"
+            "TEL;TYPE=cell:+1555010001\r\n"
+            "CATEGORIES:Team A\r\n"
+            "NOTE:Alice note\r\n"
+            "END:VCARD\r\n")
+        bob = (
+            "BEGIN:VCARD\r\n"
+            "VERSION:3.0\r\n"
+            "UID:group-bob\r\n"
+            "FN:Bob Group Member\r\n"
+            "N:Member;Bob;;;\r\n"
+            "EMAIL;TYPE=work:bob@example.test\r\n"
+            "TEL;TYPE=cell:+1555010002\r\n"
+            "CATEGORIES:Team A\r\n"
+            "NOTE:Bob note\r\n"
+            "END:VCARD\r\n")
+        carol = (
+            "BEGIN:VCARD\r\n"
+            "VERSION:3.0\r\n"
+            "UID:group-carol\r\n"
+            "FN:Carol Other Team\r\n"
+            "N:Member;Carol;;;\r\n"
+            "EMAIL;TYPE=work:carol@example.test\r\n"
+            "CATEGORIES:Team B\r\n"
+            "END:VCARD\r\n")
+        # SOGo Connector's custom VLIST format stores a contact list as one
+        # item with its own UID and CARD references to member files.
+        vlist_a = (
+            "BEGIN:VLIST\r\n"
+            "CARD;EMAIL=list-a1@example.test;FN=List A One:list-a1.vcf\r\n"
+            "CARD;EMAIL=list-a2@example.test;FN=List A Two:list-a2.vcf\r\n"
+            "DESCRIPTION:SOGo Team A list (团队)\r\n"
+            "FN:SOGo Team A\r\n"
+            "NICKNAME:SOGoTeamA\r\n"
+            "PRODID:-//Inverse inc.//SOGo Connector 1.0//EN\r\n"
+            "UID:vlist-team-a\r\n"
+            "VERSION:1.0\r\n"
+            "END:VLIST\r\n")
+        vlist_b = (
+            "BEGIN:VLIST\r\n"
+            "VERSION:1.0\r\n"
+            "UID:vlist-team-b\r\n"
+            "FN:SOGo Team B\r\n"
+            "BEGIN:VCARD\r\n"
+            "VERSION:3.0\r\n"
+            "UID:vlist-member-b1\r\n"
+            "FN:List B One\r\n"
+            "END:VCARD\r\n"
+            "END:VLIST\r\n")
+        apple_group = (
+            "BEGIN:VCARD\r\n"
+            "VERSION:3.0\r\n"
+            "UID:apple-group-a\r\n"
+            "FN:Apple Group A\r\n"
+            "X-ADDRESSBOOKSERVER-KIND:group\r\n"
+            "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:apple-alice\r\n"
+            "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:apple-bob\r\n"
+            "NOTE:Apple group note\r\n"
+            "END:VCARD\r\n")
+
+        items = [
+            ("group-alice.vcf", alice),
+            ("group-bob.vcf", bob),
+            ("group-carol.vcf", carol),
+            ("team-a.vlf", vlist_a),
+            ("team-b.vlf", vlist_b),
+            ("apple-group-a.vcf", apple_group),
+        ]
+        for filename, card in items:
+            self.put("/contacts.vcf/" + filename, card)
+
+        def query(filter_xml: Optional[str] = None) -> Dict[str, str]:
+            filter_element = (
+                "<C:filter>%s</C:filter>" % filter_xml
+                if filter_xml is not None else "")
+            body = """\
+<?xml version="1.0" encoding="utf-8"?>
+<C:addressbook-query xmlns:C="urn:ietf:params:xml:ns:carddav"
+                     xmlns:D="DAV:">
+  <D:prop>
+    <D:getetag/>
+    <C:address-data/>
+  </D:prop>
+  {filter_element}
+</C:addressbook-query>""".format(filter_element=filter_element)
+            _, responses = self.report("/contacts.vcf/", body)
+            result: Dict[str, str] = {}
+            for href, props in responses.items():
+                assert not isinstance(props, int), (href, props)
+                status, prop = props["CR:address-data"]
+                assert status == 200, (href, status)
+                result[href] = prop.text or ""
+            return result
+
+        all_contacts = query()
+        assert set(all_contacts) == {
+            "/contacts.vcf/group-alice.vcf",
+            "/contacts.vcf/group-bob.vcf",
+            "/contacts.vcf/group-carol.vcf",
+            "/contacts.vcf/team-a.vlf",
+            "/contacts.vcf/team-b.vlf",
+            "/contacts.vcf/apple-group-a.vcf",
+        }
+        assert "UID:vlist-team-a" in all_contacts["/contacts.vcf/team-a.vlf"]
+        assert "CARD;EMAIL=list-a1@example.test" in (
+            all_contacts["/contacts.vcf/team-a.vlf"])
+        assert all_contacts["/contacts.vcf/team-a.vlf"].count("CARD;") == 2
+        assert "团队" in all_contacts["/contacts.vcf/team-a.vlf"]
+        assert "UID:vlist-team-b" in all_contacts["/contacts.vcf/team-b.vlf"]
+        assert "UID:apple-group-a" in (
+            all_contacts["/contacts.vcf/apple-group-a.vcf"])
+
+        addressbook = next(iter(
+            self.application._storage.discover("/contacts.vcf/")))
+        assert isinstance(addressbook, storage.BaseCollection)
+        assert addressbook.has_uid("vlist-team-a")
+        assert addressbook.has_uid("vlist-team-b")
+        assert addressbook.has_uid("apple-group-a")
+        # The nested VCARD UID is member data, not the VLIST item identity.
+        assert not addressbook.has_uid("vlist-member-b1")
+
+        team_a = query("""\
+<C:prop-filter name="CATEGORIES">
+  <C:text-match>Team A</C:text-match>
+</C:prop-filter>""")
+        assert set(team_a) == {
+            "/contacts.vcf/group-alice.vcf",
+            "/contacts.vcf/group-bob.vcf"}
+
+        vlist_search = query("""\
+<C:prop-filter name="FN">
+  <C:text-match>SOGo Team A</C:text-match>
+</C:prop-filter>""")
+        assert list(vlist_search) == ["/contacts.vcf/team-a.vlf"]
+
+        apple_kind = query("""\
+<C:prop-filter name="X-ADDRESSBOOKSERVER-KIND">
+  <C:text-match>group</C:text-match>
+</C:prop-filter>""")
+        assert set(apple_kind) == {"/contacts.vcf/apple-group-a.vcf"}
+        apple_members = query("""\
+<C:prop-filter name="X-ADDRESSBOOKSERVER-MEMBER">
+  <C:text-match>apple-alice</C:text-match>
+</C:prop-filter>""")
+        assert set(apple_members) == {"/contacts.vcf/apple-group-a.vcf"}
+
+        self.delete("/contacts.vcf/group-alice.vcf")
+        remaining = query()
+        assert "/contacts.vcf/group-alice.vcf" not in remaining
+        assert set(remaining) == {
+            "/contacts.vcf/group-bob.vcf",
+            "/contacts.vcf/group-carol.vcf",
+            "/contacts.vcf/team-a.vlf",
+            "/contacts.vcf/team-b.vlf",
+            "/contacts.vcf/apple-group-a.vcf",
+        }
+        team_a_after_delete = query("""\
+<C:prop-filter name="CATEGORIES">
+  <C:text-match>Team A</C:text-match>
+</C:prop-filter>""")
+        assert set(team_a_after_delete) == {
+            "/contacts.vcf/group-bob.vcf"}
+
+        bob_card = remaining["/contacts.vcf/group-bob.vcf"]
+        assert "UID:group-bob" in bob_card
+        assert "FN:Bob Group Member" in bob_card
+        assert "EMAIL;TYPE=work:bob@example.test" in bob_card
+        assert "TEL;TYPE=cell:+1555010002" in bob_card
+        assert "CATEGORIES:Team A" in bob_card
+        assert "NOTE:Bob note" in bob_card
+        carol_card = remaining["/contacts.vcf/group-carol.vcf"]
+        assert "CATEGORIES:Team B" in carol_card
+        assert "EMAIL;TYPE=work:carol@example.test" in carol_card
+        assert "UID:vlist-team-a" in remaining["/contacts.vcf/team-a.vlf"]
+        assert "CARD;EMAIL=list-a2@example.test" in (
+            remaining["/contacts.vcf/team-a.vlf"])
+        team_a_card = remaining["/contacts.vcf/team-a.vlf"]
+        assert team_a_card.count("CARD;") == 2
+        assert "DESCRIPTION:SOGo Team A list (团队)" in team_a_card
+        assert "UID:vlist-team-b" in remaining["/contacts.vcf/team-b.vlf"]
+        assert "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:apple-bob" in (
+            remaining["/contacts.vcf/apple-group-a.vcf"])
+
+    def test_uidless_vlist_groups_do_not_share_empty_uid(self) -> None:
+        """VLIST items without a UID remain distinct stored resources."""
+        self.create_addressbook("/contacts.vcf/")
+        vlist_without_uid = (
+            "BEGIN:VLIST\r\n"
+            "VERSION:1.0\r\n"
+            "FN:UID-less Group\r\n"
+            "CARD;FN=Member:member.vcf\r\n"
+            "END:VLIST\r\n")
+        self.put("/contacts.vcf/one.vlf", vlist_without_uid)
+        self.put("/contacts.vcf/two.vlf", vlist_without_uid.replace(
+            "UID-less Group", "Another UID-less Group"))
+        addressbook = next(iter(
+            self.application._storage.discover("/contacts.vcf/")))
+        assert isinstance(addressbook, storage.BaseCollection)
+        assert not addressbook.has_uid("")
+        items = list(addressbook.get_all())
+        assert sorted(item.href or "" for item in items) == [
+            "one.vlf", "two.vlf"]
+        assert all(item.uid == "" for item in items)
+
+    def test_uidless_vlist_whole_collection_fast_path_and_verify(self) -> None:
+        """The multifilesystem UID fast path and verifier do not treat an
+        absent VLIST UID as a conflicting identity."""
+        self.create_addressbook("/contacts.vcf/")
+        vlist_without_uid = (
+            "BEGIN:VLIST\r\n"
+            "VERSION:1.0\r\n"
+            "FN:Whole Collection UID-less Group\r\n"
+            "CARD;FN=Member:member.vcf\r\n"
+            "END:VLIST\r\n")
+        self.put("/contacts.vcf/", vlist_without_uid, check=201)
+
+        collection = next(iter(
+            self.application._storage.discover("/contacts.vcf/")))
+        assert isinstance(collection, storage.BaseCollection)
+        assert not collection.has_uid("")
+        empty_uid_href = get_etag("").strip('"') + ".vcf"
+        assert os.path.isfile(os.path.join(
+            self.colpath, "collection-root", "contacts.vcf", empty_uid_href))
+
+        self.put(
+            "/contacts.vcf/custom-member-group.vlf",
+            vlist_without_uid.replace(
+                "Whole Collection UID-less Group",
+                "Custom Path UID-less Group"),
+            check=201)
+        assert not collection.has_uid("")
+        assert self.application._storage.verify() is True
+
+    def test_uidless_vlist_move_into_collection_with_empty_uid_item(self) -> None:
+        """MOVE uses the same empty-UID identity rule as PUT conflict checks."""
+        self.create_addressbook("/contacts-a.vcf/")
+        self.create_addressbook("/contacts-b.vcf/")
+        uidless_vlist = (
+            "BEGIN:VLIST\r\n"
+            "VERSION:1.0\r\n"
+            "FN:UID-less Moved Group\r\n"
+            "CARD;FN=Member:member.vcf\r\n"
+            "END:VLIST\r\n")
+        self.put("/contacts-a.vcf/source.vlf", uidless_vlist, check=201)
+        # A whole-collection import stores this under sha256("").vcf.
+        self.put("/contacts-b.vcf/", uidless_vlist, check=201)
+
+        source_path = "/contacts-a.vcf/source.vlf"
+        destination_path = "/contacts-b.vcf/destination.vlf"
+        self.request(
+            "MOVE", source_path, check=201,
+            HTTP_DESTINATION="http://127.0.0.1" + destination_path)
+        self.get(source_path, check=404)
+        status, answer = self.get(destination_path, check=200)
+        assert status == 200
+        assert "FN:UID-less Moved Group" in answer
+
+    def test_vlist_legacy_item_cache_is_rebuilt(self) -> None:
+        """A pre-fix item cache with an empty VLIST UID is invalidated by the
+        cache-generation bump and a same-path update succeeds."""
+        self.create_addressbook("/contacts.vcf/")
+        vlist = (
+            "BEGIN:VLIST\r\n"
+            "VERSION:1.0\r\n"
+            "UID:legacy-cache-vlist\r\n"
+            "FN:Legacy Cache Group\r\n"
+            "NOTE:Cache group note\r\n"
+            "CARD;FN=Member:member.vcf\r\n"
+            "END:VLIST\r\n")
+        self.put("/contacts.vcf/cache-group.vlf", vlist)
+        collection_folder = os.path.join(
+            self.colpath, "collection-root", "contacts.vcf")
+        item_path = os.path.join(collection_folder, "cache-group.vlf")
+        cache_path = os.path.join(
+            collection_folder, ".Radicale.cache", "item", "cache-group.vlf")
+        assert os.path.isfile(cache_path)
+
+        with open(cache_path, "rb") as cache_file:
+            (_, cached_uid, cached_etag, cached_text, cached_name,
+             cached_tag, cached_start, cached_end) = pickle.load(cache_file)
+        assert cached_uid == "legacy-cache-vlist"
+        with open(item_path, "rb") as item_file:
+            raw_item = item_file.read()
+        legacy_version = ("radicale=%s;vobject=%s;" % (
+            "3.3.1", utils.package_version("vobject"))).encode("ascii")
+        legacy_hash = hashlib.sha256(
+            legacy_version + raw_item).hexdigest()
+        # Simulate a cache entry written by the previous UID extraction code.
+        with open(cache_path, "wb") as cache_file:
+            pickle.dump((legacy_hash, "", cached_etag, cached_text,
+                         cached_name, cached_tag, cached_start, cached_end),
+                        cache_file)
+
+        self.application = radicale.app.Application(self.configuration)
+        updated_vlist = vlist.replace(
+            "NOTE:Cache group note", "NOTE:Updated cache group note")
+        self.put("/contacts.vcf/cache-group.vlf", updated_vlist, check=204)
+
+        collection = next(iter(
+            self.application._storage.discover("/contacts.vcf/")))
+        assert isinstance(collection, storage.BaseCollection)
+        assert collection.has_uid("legacy-cache-vlist")
+        with open(cache_path, "rb") as cache_file:
+            rebuilt_cache = pickle.load(cache_file)
+        assert rebuilt_cache[1] == "legacy-cache-vlist"
 
     def test_calendar_empty_filter(self) -> None:
         self._test_filter([""])

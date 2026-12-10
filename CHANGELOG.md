@@ -2,6 +2,7 @@
 
 ## 3.9.4.dev
 * Fix: [server] type = hypercorn: a response without a body (`HEAD`, `OPTIONS`, and the `201` and `204` of a create or an update) answers `500`. Hypercorn's WSGI wrapper sends the response head with the first chunk of the body, and Radicale returned no chunk at all for those responses
+* Fix: CardDAV: VLIST contact lists used by SOGo Connector now expose their top-level UID to UID conflict checks and item caches. Multiple group lists were otherwise treated as having the same empty UID, so importing or updating a second group could fail with `409 Conflict` and interrupt group synchronization. The item-cache generation is bumped so caches written by older code rebuild the derived UID; an absent UID is no longer treated as a conflicting identity by UID checks, the multifilesystem UID fast path, or `--verify-storage`
 * Adjust: contrib/systemd: harden default radicale.service unit
 
 ## 3.9.3
