@@ -181,6 +181,15 @@ class ImportReport:
         return str(report_path)
 
 
+def new_report_path(directory: PathLike) -> str:
+    """Return a unique timestamped JSON report path in ``directory``."""
+
+    report_directory = Path(os.fspath(directory))
+    return str(report_directory / (
+        "radicale-import-report-%s-%s.json" %
+        (_timestamp(), _short_random_id())))
+
+
 @dataclass
 class _ParsedRecord:
     record: ImportRecord

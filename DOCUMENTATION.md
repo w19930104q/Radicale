@@ -756,6 +756,72 @@ _(>= 3.7.0)_
 
 Verification of local sharing database
 
+##### --import-calendar <file> [file ...]
+
+Import one or more iCalendar files into an existing Radicale calendar and
+exit. The target collection is selected with `--import-collection` (for
+example `alice/calendar`). The command uses Radicale's storage layer and
+the normal storage lock; the Radicale service can keep running.
+The default `multifilesystem` backend coordinates the CLI with the running
+server through `.Radicale.lock`; if you use `multifilesystem_nolock`, see
+the locking note below and stop the server or switch backends first.
+
+```bash
+radicale -C /etc/radicale/config \
+  --import-calendar ~/calendar-export.ics ~/shared-calendar.ics \
+  --import-collection alice/calendar \
+  --import-policy skip \
+  --import-backup-dir /var/backups/radicale-import \
+  --import-report /var/log/radicale/import-report.json
+```
+
+The duplicate policy is explicit:
+
+* `skip` (default): leave an existing UID group unchanged and report it as
+  skipped.
+* `overwrite`: replace the matching stored UID group.
+* `save_as`: store the incoming UID group under a new UID and href, keeping
+  the existing event.
+
+A UID group contains the master event and its `RECURRENCE-ID` overrides, so
+recurring series are stored as one Radicale item. The same UID appearing in
+a later source record in one run is treated as an in-batch duplicate and uses
+the selected policy. Run with `--import-dry-run` to inspect the planned
+records. A dry run does not change calendar data or create a ZIP backup;
+the CLI still writes the JSON planning report by default. Use
+`--import-report` to choose its destination.
+
+Before the first write, the importer creates a complete ZIP backup of the
+configured storage folder. The archive contains a `BACKUP_MANIFEST.json`
+with file sizes and SHA-256 hashes and is verified after writing. Use
+`--import-backup-dir` to choose the backup directory; the default location is
+`.Radicale-import-backups/` inside `[storage] filesystem_folder`. The
+backup directory itself is excluded from the archive to avoid recursion.
+`--import-no-backup` disables this safety copy; do not use it for a
+production import unless another complete backup exists.
+`--import-backup-dir` and `--import-no-backup` are mutually exclusive.
+
+The JSON report contains one entry per imported UID group, including the
+source file and record number, UID and target UID, summary and time range,
+recurrence IDs, duplicate reason, existing and resulting href/ETag/SHA-256,
+warnings, and errors. If `--import-report` is omitted, the CLI writes a
+timestamped report next to the backup (or in the current directory when
+`--import-no-backup` is used). The process exits non-zero when one or more
+records fail.
+
+The import applies the batch under one storage write lock. A thousand
+events complete well below the 30-second target in the project's regression
+and benchmark environment. The default `multifilesystem` backend coordinates
+the CLI with the running server through `.Radicale.lock`. The
+`multifilesystem_nolock` backend only has a process-local lock; the CLI
+logs a warning for that backend. Stop the Radicale server or use the default
+`multifilesystem` backend when importing into a live
+`multifilesystem_nolock` storage.
+
+Use `--import-create-collection` to create the target `VCALENDAR` collection
+if it does not exist. Collection creation happens after the backup and inside
+the batch lock.
+
 ##### -C|--config <file>
 
 Load one or more specified config file(s)

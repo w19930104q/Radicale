@@ -26,6 +26,7 @@ Uses the built-in WSGI server.
 
 import argparse
 import contextlib
+import json
 import os
 import signal
 import socket
@@ -33,13 +34,19 @@ import sys
 from types import FrameType
 from typing import List, Optional, cast
 
-from radicale import (VERSION, config, item, log, server, sharing, storage,
-                      types)
+from radicale import (VERSION, config, importer, item, log, server, sharing,
+                      storage, types)
 from radicale.log import logger
 
 
 def run() -> None:
     """Run Radicale as a standalone server."""
+    # Keep CLI output usable when the process locale uses a legacy encoding.
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            with contextlib.suppress(ValueError):
+                reconfigure(errors="backslashreplace")
     exit_signal_numbers = [signal.SIGTERM, signal.SIGINT]
     if sys.platform == "win32":
         exit_signal_numbers.append(signal.SIGBREAK)
@@ -70,6 +77,33 @@ def run() -> None:
                         help="check the provided item file for errors and exit")
     parser.add_argument("--verify-sharing", action="store_true",
                         help="check the sharing database for errors and exit")
+    parser.add_argument("--import-calendar", dest="import_calendar",
+                        nargs="+", metavar="FILE",
+                        help="import iCalendar file(s) into a collection and exit")
+    parser.add_argument("--import-collection", dest="import_collection",
+                        metavar="PATH",
+                        help="target calendar collection, e.g. user/calendar")
+    parser.add_argument("--import-policy", dest="import_policy",
+                        choices=list(importer.POLICIES),
+                        default=importer.POLICY_SKIP,
+                        help="action for an existing UID (default: skip)")
+    backup_options = parser.add_mutually_exclusive_group()
+    backup_options.add_argument("--import-backup-dir",
+                                dest="import_backup_dir", metavar="DIR",
+                                help="directory for the complete pre-import ZIP backup")
+    parser.add_argument("--import-report", dest="import_report",
+                        metavar="FILE",
+                        help="write the per-record JSON report to FILE")
+    parser.add_argument("--import-dry-run", dest="import_dry_run",
+                        action="store_true",
+                        help="preview records without calendar writes or a ZIP backup (a JSON report is still written)")
+    backup_options.add_argument(
+        "--import-no-backup", dest="import_no_backup",
+        action="store_true",
+        help="do not create a complete storage backup before import")
+    parser.add_argument("--import-create-collection",
+                        dest="import_create_collection", action="store_true",
+                        help="create the target VCALENDAR collection if missing")
     parser.add_argument("-C", "--config",
                         help="use specific configuration files", nargs="*")
     parser.add_argument("-D", "--debug", action="store_const", const="debug",
@@ -183,6 +217,61 @@ def run() -> None:
 
     if default_config_active:
         logger.warning("%s", "No config file found/readable - only default config is active")
+
+    if args_ns.import_calendar:
+        if not args_ns.import_collection:
+            parser.error("--import-collection is required with --import-calendar")
+        if configuration.get("storage", "type") == "multifilesystem_nolock":
+            logger.warning(
+                "Storage backend 'multifilesystem_nolock' uses process-local "
+                "locking only; stop the Radicale server or use the default "
+                "'multifilesystem' backend before running a live import")
+        if args_ns.import_report:
+            import_report_path = args_ns.import_report
+        elif args_ns.import_backup_dir:
+            import_report_path = importer.new_report_path(
+                args_ns.import_backup_dir)
+        elif not args_ns.import_no_backup:
+            import_report_path = importer.new_report_path(os.path.join(
+                configuration.get("storage", "filesystem_folder"),
+                importer.BACKUP_DIRECTORY_NAME))
+        else:
+            import_report_path = importer.new_report_path(os.getcwd())
+        try:
+            import_report = importer.import_calendar_files(
+                args_ns.import_calendar,
+                args_ns.import_collection,
+                configuration,
+                policy=args_ns.import_policy,
+                backup=not args_ns.import_no_backup,
+                backup_dir=args_ns.import_backup_dir,
+                report_path=import_report_path,
+                dry_run=args_ns.import_dry_run,
+                create_collection=args_ns.import_create_collection)
+        except Exception as e:
+            logger.critical("Calendar import failed: %s", e, exc_info=True)
+            sys.exit(1)
+
+        summary = import_report.summary()
+        print("Calendar import %s: %d record(s) - %d created, %d skipped, "
+              "%d overwritten, %d saved as, %d failed" % (
+                  "dry run" if import_report.dry_run else "finished",
+                  summary["total"], summary[importer.RESULT_CREATED],
+                  summary[importer.RESULT_SKIPPED],
+                  summary[importer.RESULT_OVERWRITTEN],
+                  summary[importer.RESULT_SAVED_AS],
+                  summary[importer.RESULT_FAILED]))
+        if import_report.backup:
+            print("Backup: %s" % import_report.backup["path"])
+        if import_report.report_path:
+            print("Report: %s" % import_report.report_path)
+        print(json.dumps({"summary": summary,
+                          "backup": import_report.backup,
+                          "report": import_report.report_path},
+                         ensure_ascii=False, sort_keys=True))
+        if summary[importer.RESULT_FAILED]:
+            sys.exit(1)
+        return
 
     if args_ns.verify_storage:
         logger.info("Verifying storage")

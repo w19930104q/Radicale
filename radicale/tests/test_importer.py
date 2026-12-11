@@ -35,6 +35,7 @@ from radicale.importer import (BACKUP_DIRECTORY_NAME, POLICY_CREATE,
                                CalendarImportError, ImportReport,
                                create_storage_backup, import_calendar_files)
 from radicale.tests import BaseTest
+from radicale.tests.test_main import _run_cli
 
 COLLECTION_PATH = "user/calendar"
 STORAGE_COLLECTION_PATH = "/user/calendar/"
@@ -810,3 +811,243 @@ class TestCalendarImporter(BaseTest):
         assert record.target_uid in stored
         assert colliding_uid in stored
         assert "Save collision" in stored[record.target_uid]
+
+    def test_cli_import_command_creates_collection_backup_and_report(
+            self, tmp_path: Path) -> None:
+        calendar_file = tmp_path / "cli-events.ics"
+        calendar_file.write_bytes(calendar([
+            vevent("cli-1", "CLI event one", "20260814T090000"),
+            vevent("cli-2", "CLI event two", "20260814T100000"),
+        ]).encode("utf-8"))
+        storage_folder = tmp_path / "storage"
+        storage_folder.mkdir()
+        report_path = tmp_path / "cli-report.json"
+        backup_dir = tmp_path / "cli-backups"
+
+        code = _run_cli([
+            "--storage-filesystem-folder", str(storage_folder),
+            "--import-calendar", str(calendar_file),
+            "--import-collection", "user/cli-calendar",
+            "--import-create-collection",
+            "--import-policy", POLICY_SKIP,
+            "--import-report", str(report_path),
+            "--import-backup-dir", str(backup_dir),
+        ])
+
+        assert code == 0
+        report_data = json.loads(report_path.read_text(encoding="utf-8"))
+        assert report_data["summary"]["created"] == 2
+        assert report_data["summary"]["failed"] == 0
+        collection_dir = (
+            storage_folder / "collection-root" / "user" / "cli-calendar")
+        assert (collection_dir / ".Radicale.props").is_file()
+        assert (collection_dir / "cli-1.ics").is_file()
+        assert (collection_dir / "cli-2.ics").is_file()
+        assert list(backup_dir.glob("*.zip"))
+
+    def test_cli_default_report_is_written_next_to_backup(
+            self, tmp_path: Path) -> None:
+        calendar_file = tmp_path / "cli-default-report.ics"
+        calendar_file.write_bytes(calendar([
+            vevent("cli-default-report", "Default report",
+                   "20260817T090000")
+        ]).encode("utf-8"))
+        storage_folder = tmp_path / "storage"
+        storage_folder.mkdir()
+        backup_dir = tmp_path / "cli-default-backups"
+
+        code = _run_cli([
+            "--storage-filesystem-folder", str(storage_folder),
+            "--import-calendar", str(calendar_file),
+            "--import-collection", "user/default-report",
+            "--import-create-collection",
+            "--import-backup-dir", str(backup_dir),
+        ])
+
+        assert code == 0
+        reports = list(backup_dir.glob("radicale-import-report-*.json"))
+        assert len(reports) == 1
+        report_data = json.loads(reports[0].read_text(encoding="utf-8"))
+        assert report_data["summary"]["created"] == 1
+        assert len(report_data["records"]) == 1
+
+    def test_cli_dry_run_does_not_create_target_collection(
+            self, tmp_path: Path) -> None:
+        calendar_file = tmp_path / "cli-dry.ics"
+        calendar_file.write_bytes(calendar([
+            vevent("cli-dry-1", "CLI dry event", "20260815T090000")
+        ]).encode("utf-8"))
+        storage_folder = tmp_path / "storage"
+        storage_folder.mkdir()
+        report_path = tmp_path / "cli-dry-report.json"
+
+        code = _run_cli([
+            "--storage-filesystem-folder", str(storage_folder),
+            "--import-calendar", str(calendar_file),
+            "--import-collection", "user/cli-dry",
+            "--import-dry-run",
+            "--import-create-collection",
+            "--import-no-backup",
+            "--import-report", str(report_path),
+        ])
+
+        assert code == 0
+        report_data = json.loads(report_path.read_text(encoding="utf-8"))
+        assert report_data["summary"]["planned"] == 1
+        assert report_data["summary"]["duplicates"] == 0
+        assert not (
+            storage_folder / "collection-root" / "user" / "cli-dry").exists()
+
+    def test_cli_requires_collection_argument(self, tmp_path: Path) -> None:
+        calendar_file = tmp_path / "cli-missing-collection.ics"
+        calendar_file.write_bytes(calendar([
+            vevent("cli-missing", "Missing collection", "20260816T090000")
+        ]).encode("utf-8"))
+
+        code = _run_cli([
+            "--storage-filesystem-folder", str(tmp_path / "storage"),
+            "--import-calendar", str(calendar_file),
+        ])
+
+        assert code == 2
+
+    def test_cli_record_failure_returns_one_and_writes_report(
+            self, tmp_path: Path) -> None:
+        good_file = tmp_path / "cli-good-failure.ics"
+        good_file.write_bytes(calendar([
+            vevent("cli-good-failure", "Good CLI failure event",
+                   "20260818T090000")
+        ]).encode("utf-8"))
+        bad_file = tmp_path / "cli-bad.ics"
+        bad_file.write_bytes(
+            b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+            b"BEGIN:VEVENT\r\nUID:cli-bad\r\nSUMMARY:Bad\r\n"
+            b"DTSTART:not-a-date\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+        storage_folder = tmp_path / "storage"
+        storage_folder.mkdir()
+        report_path = tmp_path / "cli-failure-report.json"
+
+        code = _run_cli([
+            "--storage-filesystem-folder", str(storage_folder),
+            "--import-calendar", str(good_file), str(bad_file),
+            "--import-collection", "user/cli-failure",
+            "--import-create-collection",
+            "--import-no-backup",
+            "--import-report", str(report_path),
+        ])
+
+        assert code == 1
+        report_data = json.loads(report_path.read_text(encoding="utf-8"))
+        assert report_data["summary"]["created"] == 1
+        assert report_data["summary"]["failed"] == 1
+        assert (storage_folder / "collection-root" / "user" / "cli-failure"
+                / "cli-good-failure.ics").is_file()
+
+    def test_cli_backup_exception_returns_one_without_import(
+            self, tmp_path: Path) -> None:
+        calendar_file = tmp_path / "cli-backup-exception.ics"
+        calendar_file.write_bytes(calendar([
+            vevent("cli-backup-exception", "Backup exception",
+                   "20260819T090000")
+        ]).encode("utf-8"))
+        storage_folder = tmp_path / "storage"
+        storage_folder.mkdir()
+        backup_blocker = tmp_path / "backup-blocker"
+        backup_blocker.write_text("not a directory", encoding="utf-8")
+
+        code = _run_cli([
+            "--storage-filesystem-folder", str(storage_folder),
+            "--import-calendar", str(calendar_file),
+            "--import-collection", "user/cli-backup-exception",
+            "--import-create-collection",
+            "--import-backup-dir", str(backup_blocker),
+            "--import-report", str(tmp_path / "unused-report.json"),
+        ])
+
+        assert code == 1
+        assert not (
+            storage_folder / "collection-root" / "user"
+            / "cli-backup-exception").exists()
+
+    def test_cli_invalid_policy_exits_two(self, tmp_path: Path) -> None:
+        calendar_file = tmp_path / "cli-invalid-policy.ics"
+        calendar_file.write_bytes(calendar([
+            vevent("cli-invalid-policy", "Invalid policy",
+                   "20260820T090000")
+        ]).encode("utf-8"))
+
+        code = _run_cli([
+            "--storage-filesystem-folder", str(tmp_path / "storage"),
+            "--import-calendar", str(calendar_file),
+            "--import-collection", "user/cli-invalid-policy",
+            "--import-policy", "replace",
+        ])
+
+        assert code == 2
+
+    def test_cli_rejects_conflicting_backup_options(self, tmp_path: Path) -> None:
+        calendar_file = tmp_path / "cli-conflicting-backup.ics"
+        calendar_file.write_bytes(calendar([
+            vevent("cli-conflicting-backup", "Conflicting backup",
+                   "20260822T090000")
+        ]).encode("utf-8"))
+
+        code = _run_cli([
+            "--storage-filesystem-folder", str(tmp_path / "storage"),
+            "--import-calendar", str(calendar_file),
+            "--import-collection", "user/cli-conflicting-backup",
+            "--import-backup-dir", str(tmp_path / "backups"),
+            "--import-no-backup",
+        ])
+
+        assert code == 2
+
+    def test_cli_default_report_and_backup_under_storage(
+            self, tmp_path: Path) -> None:
+        calendar_file = tmp_path / "cli-storage-default.ics"
+        calendar_file.write_bytes(calendar([
+            vevent("cli-storage-default", "Storage default artifacts",
+                   "20260821T090000")
+        ]).encode("utf-8"))
+        storage_folder = tmp_path / "storage"
+        storage_folder.mkdir()
+
+        code = _run_cli([
+            "--storage-filesystem-folder", str(storage_folder),
+            "--import-calendar", str(calendar_file),
+            "--import-collection", "user/cli-storage-default",
+            "--import-create-collection",
+        ])
+
+        assert code == 0
+        artifact_dir = storage_folder / BACKUP_DIRECTORY_NAME
+        assert list(artifact_dir.glob("*.zip"))
+        reports = list(artifact_dir.glob("radicale-import-report-*.json"))
+        assert len(reports) == 1
+        report_data = json.loads(reports[0].read_text(encoding="utf-8"))
+        assert report_data["summary"]["created"] == 1
+
+    def test_cli_no_backup_default_report_uses_current_directory(
+            self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        calendar_file = tmp_path / "cli-cwd-default.ics"
+        calendar_file.write_bytes(calendar([
+            vevent("cli-cwd-default", "Current directory report",
+                   "20260823T090000")
+        ]).encode("utf-8"))
+        storage_folder = tmp_path / "storage"
+        storage_folder.mkdir()
+        monkeypatch.chdir(tmp_path)
+
+        code = _run_cli([
+            "--storage-filesystem-folder", str(storage_folder),
+            "--import-calendar", str(calendar_file),
+            "--import-collection", "user/cwd-default",
+            "--import-create-collection",
+            "--import-no-backup",
+        ])
+
+        assert code == 0
+        reports = list(tmp_path.glob("radicale-import-report-*.json"))
+        assert len(reports) == 1
+        report_data = json.loads(reports[0].read_text(encoding="utf-8"))
+        assert report_data["summary"]["created"] == 1

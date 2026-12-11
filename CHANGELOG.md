@@ -1,6 +1,7 @@
 # Changelog
 
 ## 3.9.4.dev
+* Add: `radicale --import-calendar` imports iCalendar files into a calendar with explicit `skip`, `overwrite`, or `save_as` duplicate handling for UID groups including recurring exceptions, a verified complete storage ZIP backup, and a per-record JSON report
 * Fix: [server] type = hypercorn: a response without a body (`HEAD`, `OPTIONS`, and the `201` and `204` of a create or an update) answers `500`. Hypercorn's WSGI wrapper sends the response head with the first chunk of the body, and Radicale returned no chunk at all for those responses
 * Adjust: contrib/systemd: harden default radicale.service unit
 
